@@ -1939,6 +1939,8 @@ class Graph(object):
         """
         G.graph[attr_name] = graph_attr
 
+    _PYG_SPLIT_MASKS = ("train_mask", "val_mask", "test_mask")
+
     @staticmethod
     def pyg_to_graph(
         data,
@@ -2045,7 +2047,6 @@ class Graph(object):
                     print(f"Index fields: {key} ignored.")
 
         if fixed_split:
-            masks = ["train_mask", "val_mask", "test_mask"]
             if not tensor_backend:
                 graph = Graph(G, netlib=netlib)
             else:
@@ -2054,12 +2055,17 @@ class Graph(object):
                 graph.negative_label_val = torch.max(graph.edge_label) + 1
 
             graphs = []
-            for mask in masks:
-                if mask in kwargs:
+            for name in Graph._PYG_SPLIT_MASKS:
+                if name in kwargs:
+                    mask = data[name]
+                    if mask.dim() == 2 and mask.size(1) == 1:
+                        mask = mask[:, 0]
+                    if mask.dim() != 1:
+                        raise ValueError(
+                            f"Select a single split column for {name}."
+                        )
                     graph_new = copy.copy(graph)
-                    graph_new.node_label_index = (
-                        torch.nonzero(data[mask]).squeeze()
-                    )
+                    graph_new.node_label_index = torch.nonzero(mask).view(-1)
                     graph_new.node_label = (
                         graph_new.node_label[graph_new.node_label_index]
                     )

@@ -1239,15 +1239,15 @@ class GraphDataset(object):
         fixed_split: bool = False,
         tensor_backend: bool = False,
         netlib=None
-    ) -> List[Graph]:
+    ) -> Union[List[Graph], List[List[Graph]]]:
         r"""
         Transform a :class:`torch_geometric.data.Dataset` object to a 
-        list of :class:`deepsnap.grpah.Graph` objects.
+        list of :class:`deepsnap.graph.Graph` objects.
 
         Args:
             dataset (:class:`torch_geometric.data.Dataset`): A 
                 :class:`torch_geometric.data.Dataset` object that will be 
-                transformed to a list of :class:`deepsnap.grpah.Graph` 
+                transformed to a list of :class:`deepsnap.graph.Graph`
                 objects.
             verbose (bool): Whether to print information such as warnings.
             fixed_split (bool): Whether to load the fixed data split from 
@@ -1259,19 +1259,28 @@ class GraphDataset(object):
                 backend. Default graph backend is the NetworkX.
 
         Returns:
-            list: A list of :class:`deepsnap.graph.Graph` objects.
+            list: A list of graphs. With fixed splits, one list per available
+            split (training, validation, test), each in input graph order.
+            All graphs must provide the same set of mask names.
         """
 
         if fixed_split:
-            graphs = [
-                Graph.pyg_to_graph(
+            splits = []
+            masks = None
+            for data in dataset:
+                names = [k for k in Graph._PYG_SPLIT_MASKS if k in data]
+                if masks is None:
+                    masks = names
+                    splits = [[] for _ in masks]
+                elif names != masks:
+                    raise ValueError("All graphs must have the same split masks.")
+                graphs = Graph.pyg_to_graph(
                     data, verbose=verbose, fixed_split=True,
                     tensor_backend=tensor_backend, netlib=netlib
                 )
-                for data in dataset
-            ]
-            graphs_split = [[graph] for graph in graphs[0]]
-            return graphs_split
+                for split, graph in zip(splits, graphs):
+                    split.append(graph)
+            return splits
         else:
             return [
                 Graph.pyg_to_graph(
