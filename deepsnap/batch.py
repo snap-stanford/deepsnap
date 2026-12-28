@@ -1,3 +1,5 @@
+from functools import partial
+
 import torch
 from deepsnap.graph import Graph
 from deepsnap.hetero_graph import HeteroGraph
@@ -31,9 +33,15 @@ class Batch(Graph):
         self.__slices__ = None
 
     @staticmethod
-    def collate(follow_batch=[], transform=None, **kwargs):
-        return lambda batch: Batch.from_data_list(
-            batch, follow_batch, transform, **kwargs
+    def collate(follow_batch=None, transform=None, exclude_keys=None, **kwargs):
+        r"""Build a DataLoader collator with the options of :meth:`from_data_list`.
+
+        For example, use ``Batch.collate(exclude_keys=["G"])`` to send just
+        tensor attributes and other metadata to the training loop.
+        """
+        return partial(
+            Batch.from_data_list, follow_batch=follow_batch,
+            transform=transform, exclude_keys=exclude_keys, **kwargs
         )
 
     @staticmethod
@@ -41,6 +49,7 @@ class Batch(Graph):
         data_list: List[Graph],
         follow_batch: List = None,
         transform: Callable = None,
+        exclude_keys: List = None,
         **kwargs
     ):
         r"""
@@ -56,10 +65,17 @@ class Batch(Graph):
                 for each key.
             transform (callable): If it is not `None`, apply transform 
                 when batching.
+            exclude_keys (list): Top-level attributes to omit after applying
+                the transform. This takes precedence over ``follow_batch``
+                and leaves the input graphs unchanged. Omitted attributes
+                cannot be recovered by ``to_data_list()``. When omitting
+                ``G``, keep per-node features for tensor-based node counts.
             **kwargs: Other parameters.
         """
-        if follow_batch is None:
-            follow_batch = []
+        exclude_keys = set(exclude_keys or ())
+        follow_batch = [
+            key for key in (follow_batch or ()) if key not in exclude_keys
+        ]
         if transform is not None:
             data_list = [
                 data.apply_transform(
@@ -70,11 +86,18 @@ class Batch(Graph):
                 for data in data_list
             ]
         keys = [set(data.keys) for data in data_list]
-        keys = list(set.union(*keys))
+        keys = set.union(*keys)
         assert "batch" not in keys
+        keys.difference_update(exclude_keys)
 
         batch, cumsum = Batch._init_batch_fields(keys, follow_batch)
         batch.__data_class__ = data_list[0].__class__
+        if "G" in exclude_keys:
+            # Tensor-backed graphs use a node attribute to size index offsets.
+            batch._node_related_key = next(
+                (key for key in data_list[0].keys
+                 if key in keys and Graph._is_node_attribute(key)), None
+            )
         batch.batch = []
         for i, data in enumerate(data_list):
             # Note: in heterogeneous graph, __inc__ logic is different
@@ -144,7 +167,8 @@ class Batch(Graph):
         if isinstance(curr_dict, dict):
             keys = curr_dict.keys()
         else:
-            keys = curr_dict.keys
+            # Only the selected top-level keys have slice entries.
+            keys = (key for key in curr_dict.keys if key in slices)
         for key in keys:
             item = curr_dict[key]
             if isinstance(item, dict):
@@ -238,6 +262,8 @@ class Batch(Graph):
         for i in range(len(self.__slices__[keys[0]]) - 1):
             # i: from 0 up to num graphs in the batch
             data = self.__data_class__()
+            if hasattr(self, "_node_related_key"):
+                data._node_related_key = self._node_related_key
             self._reconstruct_dict(
                 i, keys, data, cumsum, self.__slices__, self, data
             )
